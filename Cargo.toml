@@ -1,6 +1,6 @@
 [package]
 name = "video-storyboard-rs"
-version = "1.2.1"
+version = "1.2.2"
 edition = "2021"
 authors = ["星 TAP 实验室"]
 description = "星TAP 视频连环画摘要生成器 - Mac / Windows 通用版"

@@ -9,6 +9,104 @@ pub mod asr_worker;
 mod mp4_meta;
 pub mod select;
 pub use asr_worker::{AsrItem, AsrWorker};
+
+/// V1.2.2：默认输出目录 = 与输入文件夹同级，命名 `<原文件夹名>视频摘要`（原片目录零污染）
+pub fn default_output_dir_for(root: &Path) -> PathBuf {
+    let name = root.file_name().and_then(|s| s.to_str()).unwrap_or("视频");
+    let parent = root
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."));
+    parent.join(format!("{}视频摘要", name))
+}
+
+/// V1.2.2：轻量内容指纹（文件头 1MB FNV-1a + size，零依赖，跨目录识别同一条视频）
+pub fn video_fingerprint(path: &Path) -> Option<String> {
+    use std::io::Read;
+    let mut file = fs::File::open(path).ok()?;
+    let size = file.metadata().ok()?.len();
+    let mut buf = vec![0u8; size.min(1024 * 1024) as usize];
+    file.read_exact(&mut buf).ok()?;
+    let mut h: u64 = 0xcbf29ce484222325;
+    for b in &buf {
+        h ^= *b as u64;
+        h = h.wrapping_mul(0x100000001b3);
+    }
+    h ^= size;
+    Some(format!("{:016x}-{}", h, size))
+}
+
+/// V1.2.2：内容去重索引——先按文件大小分组，只有同 size 才读 1MB 算指纹。
+/// 正常批量中视频大小各不相同，几乎零额外 IO；同 size 才懒加载指纹比对。
+#[derive(Default)]
+pub struct DedupIndex {
+    fp_by_size: HashMap<u64, Vec<String>>,
+    paths_by_size: HashMap<u64, Vec<PathBuf>>,
+}
+
+impl DedupIndex {
+    pub fn from_paths<I: IntoIterator<Item = PathBuf>>(paths: I) -> Self {
+        let mut idx = Self::default();
+        for p in paths {
+            if let Ok(m) = fs::metadata(&p) {
+                idx.paths_by_size.entry(m.len()).or_default().push(p);
+            }
+        }
+        idx
+    }
+
+    /// 返回 true = 新视频（已登记）；false = 路径或内容重复
+    pub fn insert(&mut self, path: &Path) -> bool {
+        let Ok(meta) = fs::metadata(path) else {
+            return false;
+        };
+        let size = meta.len();
+        if !self.fp_by_size.contains_key(&size) {
+            if let Some(waiting) = self.paths_by_size.remove(&size) {
+                let fps: Vec<String> = waiting
+                    .iter()
+                    .filter_map(|p| video_fingerprint(p))
+                    .collect();
+                self.fp_by_size.insert(size, fps);
+            }
+        }
+        if let Some(fps) = self.fp_by_size.get_mut(&size) {
+            let Some(fp) = video_fingerprint(path) else {
+                return false;
+            };
+            if fps.contains(&fp) {
+                return false;
+            }
+            fps.push(fp);
+        } else {
+            // 全新的 size，不可能内容重复，零 1MB 读取
+            self.paths_by_size
+                .entry(size)
+                .or_default()
+                .push(path.to_path_buf());
+        }
+        true
+    }
+}
+
+/// V1.2.2：输出目录中该视频对应的连环画 JPG 路径（幂等续跑判定）
+pub fn companion_jpg_for(out_dir: &Path, video: &Path) -> PathBuf {
+    let stem = video
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .unwrap_or("video");
+    let safe: String = stem
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || c == '_' || c == '-' || !c.is_ascii() {
+                c
+            } else {
+                '_'
+            }
+        })
+        .collect();
+    out_dir.join(format!("{}_连环画摘要.jpg", safe))
+}
 use imageproc::drawing::draw_text_mut;
 use once_cell::sync::Lazy;
 use regex::Regex;

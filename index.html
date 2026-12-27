@@ -153,10 +153,11 @@ footer a{color:var(--accent-deep)}
   <div class="wrap">
     <div class="hero-grid">
       <div>
-        <p class="eyebrow">星TAP实验室 · V1.2.1</p>
+        <p class="eyebrow">星TAP实验室 · V1.2.2</p>
         <h1>一堆视频，<br>一眼看完。</h1>
         <p class="lead">把每条视频变成一张「连环画」，顺手把人说的话写成大意。看中哪一格，就把对应原片归集出来。全程在自己电脑上跑，不联网、不上传。</p>
         <div class="pill-row">
+          <span class="pill">ABCD 多文件夹排队</span>
           <span class="pill">拖进文件夹就行</span>
           <span class="pill">流水声不瞎编字幕</span>
           <span class="pill">Mac / Win</span>
@@ -217,10 +218,11 @@ footer a{color:var(--accent-deep)}
     <h2>三步，没别的花样</h2>
     <p class="sec-lead">图形界面点三下就能出图；想交给 AI 批量跑，命令行和 MCP 也是同一套。</p>
     <div class="steps">
-      <div class="step"><span class="idx">01</span><h3>拖进文件夹</h3><p>打开 App，选视频所在的文件夹，再选输出位置。不用装 ffmpeg、不用装 Python，自包含版连语音模型都带好了。</p></div>
+      <div class="step"><span class="idx">01</span><h3>一次拖进多个文件夹</h3><p>A/B/C/D 一起选进来，排成队列按顺序自动跑完；子文件夹自动递归，重复和已经出过图的自动跳过。不用装任何依赖。</p></div>
       <div class="step"><span class="idx">02</span><h3>自动出连环画</h3><p>一条视频只出一张 JPG：均匀取关键画面、标上时间码；有人口播就把大意大字印在下方，纯环境音则安静跳过。</p></div>
       <div class="step"><span class="idx">03</span><h3>挑片、归集、剪辑</h3><p>看连环画挑出要保留的，<code>collect --dry-run</code> 先预演、确认无误再把对应原视频归集出来，接着剪或者直接发。</p></div>
     </div>
+    <div class="plain" style="margin:-12px 0 28px"><b>多个文件夹怎么放？</b>默认各归各：A → <code>A视频摘要</code>、B → <code>B视频摘要</code>，都跟原文件夹同级，原片零污染；某一项想换地方，队列里点「改输出」；想全部写到一个目录，勾选「统一输出到同一个文件夹」。</div>
     <div class="demo">
       <div>
         <h3>有口播：大意直接印在画面下面</h3>

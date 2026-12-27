@@ -19,12 +19,27 @@ enum AppEvent {
     ProcessingStarted(usize, usize),
     ProcessingItemStarted(usize),
     ProcessingProgress(usize, bool, Option<String>, Option<PathBuf>),
+    JobFinished(usize, PathBuf, usize, usize),
     ProcessingFinished(usize, usize, Option<PathBuf>),
     ClearFiles,
     TranscribeStarted,
     TranscribeProgress(String),
     TranscribeFinished,
 }
+
+/// V1.2.2：每个添加的视频文件夹是一条队列任务，排队顺序执行
+#[derive(Debug, Clone)]
+struct QueueJob {
+    root: PathBuf,
+    indices: Vec<usize>,
+    out_override: Option<PathBuf>,
+    state: String,
+    ok: usize,
+    fail: usize,
+}
+
+/// 队列任务的输出目录：统一输出 > 单项自定义 > 默认同级 `<原文件夹名>视频摘要`
+type QueueBatch = (usize, PathBuf, Vec<(usize, PathBuf)>, PathBuf);
 
 #[derive(Debug, Clone)]
 struct FileItem {
@@ -63,6 +78,8 @@ struct AppStats {
 struct VideoStoryboardApp {
     config: AppConfig,
     files: VecDeque<FileItem>,
+    queue: Vec<QueueJob>,
+    unified_output: bool,
     processing: bool,
     processed_count: usize,
     success_count: usize,
@@ -283,6 +300,8 @@ impl VideoStoryboardApp {
             tx,
             rx,
             log_messages: VecDeque::with_capacity(100),
+            queue: Vec::new(),
+            unified_output: false,
             ffmpeg_tool,
             last_output_dir: None,
             transcribing: false,
@@ -434,47 +453,118 @@ impl VideoStoryboardApp {
         }
     }
 
-    fn add_paths(&mut self, paths: Vec<PathBuf>) {
-        self.log(&format!("收到 {} 个路径", paths.len()));
-        let mut count = 0;
-        let mut existing: BTreeSet<PathBuf> = self.files.iter().map(|f| f.path.clone()).collect();
-        for path in paths {
-            let candidates: Vec<PathBuf> = if path.is_dir() {
-                WalkDir::new(&path)
-                    .into_iter()
-                    .filter_map(|e| e.ok())
-                    .map(|e| e.path().to_path_buf())
-                    .collect()
-            } else {
-                vec![path]
-            };
-            for candidate in candidates {
-                if is_video_file(&candidate)
-                    && !should_filter_file(&candidate, 1024 * 1024)
-                    && existing.insert(candidate.clone())
-                {
-                    self.files.push_back(FileItem {
-                        path: candidate,
-                        processed: false,
-                        success: false,
-                        error: None,
-                        output_path: None,
-                        elapsed_sec: None,
-                    });
-                    count += 1;
-                }
+    /// V1.2.2：输出目录优先级 = 勾选「统一输出」 > 单项自定义 > 默认同级 `<原文件夹名>视频摘要`
+    fn job_out_dir(&self, job: &QueueJob) -> PathBuf {
+        if self.unified_output {
+            if let Some(ref d) = self.config.output_folder {
+                return d.clone();
             }
         }
-        self.log(&format!("已添加 {} 个视频文件", count));
+        job.out_override
+            .clone()
+            .unwrap_or_else(|| default_output_dir_for(&job.root))
+    }
+
+    /// V1.2.2：添加文件夹 = 入队一条任务；递归子目录 + 路径/内容双重去重
+    fn add_paths(&mut self, paths: Vec<PathBuf>) {
+        self.log(&format!("收到 {} 个路径", paths.len()));
+        let mut seen_path: BTreeSet<PathBuf> = self.files.iter().map(|f| f.path.clone()).collect();
+        let mut dedup = DedupIndex::from_paths(self.files.iter().map(|f| f.path.clone()));
+        let mut added = 0usize;
+        let mut dup = 0usize;
+        let mut small = 0usize;
+        let mut new_jobs = 0usize;
+
+        for path in paths {
+            let (root, candidates): (PathBuf, Vec<PathBuf>) = if path.is_dir() {
+                let root = path.canonicalize().unwrap_or_else(|_| path.clone());
+                let list: Vec<PathBuf> = WalkDir::new(&root)
+                    .follow_links(false)
+                    .into_iter()
+                    .filter_entry(|e| {
+                        let name = e.file_name().to_string_lossy();
+                        !name.starts_with('.') && name != "node_modules" && name != "_源视频映射"
+                    })
+                    .filter_map(|e| e.ok())
+                    .filter(|e| e.file_type().is_file())
+                    .map(|e| e.path().to_path_buf())
+                    .collect();
+                (root, list)
+            } else if path.is_file() {
+                let parent = path.parent().unwrap_or(Path::new(".")).to_path_buf();
+                let p = path.canonicalize().unwrap_or_else(|_| path.clone());
+                (parent, vec![p])
+            } else {
+                continue;
+            };
+
+            let mut indices = Vec::new();
+            for c in candidates {
+                if !is_video_file(&c) {
+                    continue;
+                }
+                let Ok(meta) = std::fs::metadata(&c) else {
+                    continue;
+                };
+                if meta.len() < 100 * 1024 {
+                    small += 1;
+                    continue;
+                }
+                let canon = c.canonicalize().unwrap_or_else(|_| c.clone());
+                if !seen_path.insert(canon.clone()) || !dedup.insert(&canon) {
+                    dup += 1;
+                    continue;
+                }
+                let idx = self.files.len();
+                self.files.push_back(FileItem {
+                    path: canon,
+                    processed: false,
+                    success: false,
+                    error: None,
+                    output_path: None,
+                    elapsed_sec: None,
+                });
+                indices.push(idx);
+                added += 1;
+            }
+            if !indices.is_empty() {
+                let job = QueueJob {
+                    root,
+                    indices,
+                    out_override: None,
+                    state: "等待".into(),
+                    ok: 0,
+                    fail: 0,
+                };
+                let out = self.job_out_dir(&job);
+                self.log(&format!(
+                    "入队：{} → {}（{} 条）",
+                    job.root.display(),
+                    out.display(),
+                    job.indices.len()
+                ));
+                self.queue.push(job);
+                new_jobs += 1;
+            }
+        }
+        self.log(&format!(
+            "已加入 {} 个视频（新增 {} 个队列任务），跳过重复 {} 个、过小 {} 个；队列共 {} 项",
+            added,
+            new_jobs,
+            dup,
+            small,
+            self.queue.len()
+        ));
     }
 
     fn clear_files(&mut self) {
         self.files.clear();
+        self.queue.clear();
         self.active_items.clear();
         self.processed_count = 0;
         self.success_count = 0;
         self.failed_count = 0;
-        self.log("已清空所有文件");
+        self.log("已清空所有文件与队列");
     }
 
     /// V1.2.1：把保留缩略图对应的原视频移动到精选目录（不复制、不覆盖）
@@ -514,7 +604,40 @@ impl VideoStoryboardApp {
         let is_running = self.is_running.clone();
         let cancel_flag = self.cancel_flag.clone();
         let stats = self.stats.clone();
-        let output_dir = self.config.output_folder.clone();
+        let unified = self
+            .unified_output
+            .then(|| self.config.output_folder.clone())
+            .flatten();
+
+        // 构造队列：每项 = (任务序号, 输入根目录, [(全局索引, 视频路径)], 输出目录)
+        let mut jobs: Vec<QueueBatch> = Vec::new();
+        if self.queue.is_empty() {
+            let mut by_root: Vec<(PathBuf, Vec<(usize, PathBuf)>)> = Vec::new();
+            for (idx, p) in files.iter().enumerate() {
+                let root = p.parent().unwrap_or(Path::new(".")).to_path_buf();
+                if let Some(entry) = by_root.iter_mut().find(|(r, _)| *r == root) {
+                    entry.1.push((idx, p.clone()));
+                } else {
+                    by_root.push((root, vec![(idx, p.clone())]));
+                }
+            }
+            for (i, (root, items)) in by_root.into_iter().enumerate() {
+                let out = unified
+                    .clone()
+                    .unwrap_or_else(|| default_output_dir_for(&root));
+                jobs.push((i, root, items, out));
+            }
+        } else {
+            for (i, job) in self.queue.iter().enumerate() {
+                let out = unified.clone().unwrap_or_else(|| self.job_out_dir(job));
+                let items: Vec<(usize, PathBuf)> = job
+                    .indices
+                    .iter()
+                    .filter_map(|&idx| files.get(idx).map(|p| (idx, p.clone())))
+                    .collect();
+                jobs.push((i, job.root.clone(), items, out));
+            }
+        }
 
         let worker_count = if config.parallel_workers == 0 {
             auto_detect_worker_count_for_files(files.len()).clamp(1, 4)
@@ -522,13 +645,20 @@ impl VideoStoryboardApp {
             config.parallel_workers.clamp(1, 4)
         };
         self.log(&format!(
-            "CPU cores = {}, 并行文件数 = {}",
+            "CPU cores = {}, 并行文件数 = {}, 队列 {} 项",
             detect_cpu_cores(),
-            worker_count
+            worker_count,
+            jobs.len()
         ));
-
-        for (i, path) in files.iter().enumerate() {
-            self.log(&format!("[{}] {}", i + 1, path.display()));
+        for (i, (_, root, items, out)) in jobs.iter().enumerate() {
+            self.log(&format!(
+                "队列 {}/{}：{} → {}（{} 条）",
+                i + 1,
+                jobs.len(),
+                root.display(),
+                out.display(),
+                items.len()
+            ));
         }
 
         cancel_flag.store(false, Ordering::SeqCst);
@@ -546,78 +676,123 @@ impl VideoStoryboardApp {
             .ok();
 
         self.runtime.spawn(async move {
-            let output_dir = if let Some(dir) = output_dir {
-                let _ = std::fs::create_dir_all(&dir);
-                dir
-            } else if let Some(first_file) = files.first() {
-                first_file
-                    .parent()
-                    .map(|p| p.to_path_buf())
-                    .unwrap_or_else(|| {
-                        std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."))
-                    })
-            } else {
-                std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."))
-            };
-            let _ = std::fs::create_dir_all(&output_dir);
-            let _ = tx.send(AppEvent::TranscribeProgress(format!(
-                "输出目录: {}",
-                output_dir.display()
-            )));
-
-            // 自动档收敛后固化到配置，保证 FFmpeg 线程数按实际路数分配
             let mut config = config;
             if config.parallel_workers == 0 {
                 config.parallel_workers = worker_count;
             }
             let processor = Arc::new(VideoProcessor::new(config, ffmpeg_tool));
-            let items: Vec<(usize, PathBuf)> = files.iter().cloned().enumerate().collect();
-            let out = output_dir.clone();
             let mut success_count = 0usize;
             let mut last_output: Option<PathBuf> = None;
-            let tx_asr = tx.clone();
-            let tx_start = tx.clone();
-            let tx_done = tx.clone();
-            let cancel_asr = cancel_flag.clone();
-            let cancel_check = cancel_flag.clone();
-            video_storyboard_rs::run_batch(
-                &processor,
-                &items,
-                &out,
-                worker_count,
-                move |msg| {
-                    if !cancel_asr.load(Ordering::SeqCst) {
-                        let _ = tx_asr.send(AppEvent::TranscribeProgress(msg));
-                    }
-                },
-                move |idx| {
-                    let _ = tx_start.send(AppEvent::ProcessingItemStarted(idx));
-                },
-                |i, result| {
-                    if result.success {
-                        success_count += 1;
-                        if !result.output_path.as_os_str().is_empty() {
-                            last_output = Some(result.output_path.clone());
-                        }
-                    }
-                    let output_opt = if result.success && !result.output_path.as_os_str().is_empty()
-                    {
-                        Some(result.output_path.clone())
-                    } else {
-                        None
-                    };
-                    tx_done
-                        .send(AppEvent::ProcessingProgress(
-                            i + 1,
-                            result.success,
-                            result.error,
-                            output_opt,
-                        ))
-                        .ok();
-                },
-                move || cancel_check.load(Ordering::SeqCst),
-            )
-            .await;
+            let job_total = jobs.len();
+
+            for (job_idx, root, items, out) in jobs {
+                if cancel_flag.load(Ordering::SeqCst) {
+                    let _ = tx.send(AppEvent::JobFinished(job_idx, out, 0, 0));
+                    continue;
+                }
+                let _ = std::fs::create_dir_all(&out);
+                let _ = tx.send(AppEvent::TranscribeProgress(format!(
+                    "[队列 {}/{}] {} → {}（{} 条）",
+                    job_idx + 1,
+                    job_total,
+                    root.display(),
+                    out.display(),
+                    items.len()
+                )));
+
+                // 幂等续跑：已出过连环画的自动跳过，不重复解码
+                let pending: Vec<(usize, PathBuf)> = items
+                    .iter()
+                    .filter(|(_, p)| {
+                        let jpg = companion_jpg_for(&out, p);
+                        !jpg.is_file() || jpg.metadata().map(|m| m.len() == 0).unwrap_or(true)
+                    })
+                    .cloned()
+                    .collect();
+                let skipped = items.len() - pending.len();
+                if skipped > 0 {
+                    let _ = tx.send(AppEvent::TranscribeProgress(format!(
+                        "跳过已生成 {} 条（幂等续跑）",
+                        skipped
+                    )));
+                }
+
+                let mut job_ok = 0usize;
+                let mut job_fail = 0usize;
+                if !pending.is_empty() {
+                    let tx_asr = tx.clone();
+                    let tx_start = tx.clone();
+                    let tx_done = tx.clone();
+                    let cancel_asr = cancel_flag.clone();
+                    let cancel_check = cancel_flag.clone();
+                    video_storyboard_rs::run_batch(
+                        &processor,
+                        &pending,
+                        &out,
+                        worker_count,
+                        move |msg| {
+                            if !cancel_asr.load(Ordering::SeqCst) {
+                                let _ = tx_asr.send(AppEvent::TranscribeProgress(msg));
+                            }
+                        },
+                        move |idx| {
+                            let _ = tx_start.send(AppEvent::ProcessingItemStarted(idx));
+                        },
+                        |i, result| {
+                            if result.success {
+                                job_ok += 1;
+                                success_count += 1;
+                                if !result.output_path.as_os_str().is_empty() {
+                                    last_output = Some(result.output_path.clone());
+                                }
+                            } else {
+                                job_fail += 1;
+                            }
+                            let output_opt =
+                                if result.success && !result.output_path.as_os_str().is_empty() {
+                                    Some(result.output_path.clone())
+                                } else {
+                                    None
+                                };
+                            tx_done
+                                .send(AppEvent::ProcessingProgress(
+                                    i + 1,
+                                    result.success,
+                                    result.error,
+                                    output_opt,
+                                ))
+                                .ok();
+                        },
+                        move || cancel_check.load(Ordering::SeqCst),
+                    )
+                    .await;
+                }
+
+                // 每个队列任务独立写映射、清外置盘伴生文件
+                let mut map = select::SourceMap::load(&out);
+                for (_, p) in &items {
+                    map.insert(&companion_jpg_for(&out, p), p);
+                }
+                if let Err(e) = map.save(&out) {
+                    let _ = tx.send(AppEvent::TranscribeProgress(format!(
+                        "精选映射写入失败: {}",
+                        e
+                    )));
+                }
+                let ads = clean_appledouble(&out);
+                if ads > 0 {
+                    let _ = tx.send(AppEvent::TranscribeProgress(format!(
+                        "已清理外置盘伴生文件 {} 个",
+                        ads
+                    )));
+                }
+                let _ = tx.send(AppEvent::JobFinished(
+                    job_idx,
+                    out.clone(),
+                    job_ok,
+                    job_fail + skipped,
+                ));
+            }
 
             {
                 if let Ok(mut s) = stats.lock() {
@@ -770,6 +945,22 @@ impl eframe::App for VideoStoryboardApp {
                     }
                     self.log(&format!("开始处理 {} 个文件（并行 {} 路）", total, workers));
                 }
+                AppEvent::JobFinished(job_idx, out, ok, fail) => {
+                    if let Some(job) = self.queue.get_mut(job_idx) {
+                        job.state = "完成".into();
+                        job.ok = ok;
+                        job.fail = fail;
+                    }
+                    self.log(&format!(
+                        "队列项 {}/{} 完成：{}（成功 {}，跳过/失败 {}）",
+                        job_idx + 1,
+                        self.queue.len().max(1),
+                        out.display(),
+                        ok,
+                        fail
+                    ));
+                    self.last_output_dir = Some(out);
+                }
                 AppEvent::ProcessingItemStarted(idx) => {
                     self.item_started_at.insert(idx, Instant::now());
                     self.active_items.insert(idx);
@@ -874,6 +1065,18 @@ impl eframe::App for VideoStoryboardApp {
                         "处理完成：成功 {} / 失败 {}{}",
                         self.success_count, self.failed_count, summary
                     ));
+                    if self.queue.len() > 1 {
+                        let outs: Vec<String> = self
+                            .queue
+                            .iter()
+                            .map(|j| self.job_out_dir(j).display().to_string())
+                            .collect();
+                        self.log(&format!(
+                            "队列完成（{} 项）：{}",
+                            self.queue.len(),
+                            outs.join("  |  ")
+                        ));
+                    }
                 }
                 AppEvent::ClearFiles => {
                     self.clear_files();
@@ -1526,6 +1729,121 @@ impl eframe::App for VideoStoryboardApp {
                                                 },
                                             );
                                         });
+                                        // V1.2.2 文件夹队列：一眼看清排队顺序与各自输出目录
+                                        if !self.queue.is_empty() {
+                                            ui.add_space(8.0);
+                                            egui::Frame::none()
+                                                .fill(egui::Color32::from_rgb(250, 251, 253))
+                                                .stroke(egui::Stroke::new(1.0_f32, border_color))
+                                                .rounding(6.0)
+                                                .inner_margin(egui::Margin::symmetric(12.0, 8.0))
+                                                .show(ui, |ui| {
+                                                    ui.label(
+                                                        egui::RichText::new(format!(
+                                                            "任务队列（{} 个文件夹，按顺序自动跑完）",
+                                                            self.queue.len()
+                                                        ))
+                                                        .strong()
+                                                        .size(11.0)
+                                                        .color(ink),
+                                                    );
+                                                    let mut running_shown = false;
+                                                    for i in 0..self.queue.len().min(6) {
+                                                        let job = &self.queue[i];
+                                                        let out = self.job_out_dir(job);
+                                                        let custom = job.out_override.is_some();
+                                                        let root_name = job
+                                                            .root
+                                                            .file_name()
+                                                            .unwrap_or_default()
+                                                            .to_string_lossy()
+                                                            .into_owned();
+                                                        let out_name = out
+                                                            .file_name()
+                                                            .unwrap_or_default()
+                                                            .to_string_lossy()
+                                                            .into_owned();
+                                                        let count = job.indices.len();
+                                                        let state = if job.state == "完成" {
+                                                            "完成".to_string()
+                                                        } else if self.processing
+                                                            && !running_shown
+                                                        {
+                                                            running_shown = true;
+                                                            "处理中".to_string()
+                                                        } else {
+                                                            "等待".to_string()
+                                                        };
+                                                        ui.horizontal(|ui| {
+                                                            ui.label(
+                                                                egui::RichText::new(format!(
+                                                                    "{}. {}",
+                                                                    i + 1,
+                                                                    root_name
+                                                                ))
+                                                                .size(10.5)
+                                                                .color(ink),
+                                                            );
+                                                            ui.label(
+                                                                egui::RichText::new(format!(
+                                                                    "→ {}{}（{} 条 · {}）",
+                                                                    if custom { "★" } else { "" },
+                                                                    out_name,
+                                                                    count,
+                                                                    state
+                                                                ))
+                                                                .size(10.0)
+                                                                .color(steel),
+                                                            );
+                                                            if !is_running_now
+                                                                && !self.unified_output
+                                                            {
+                                                                if ui.small_button("改输出").clicked()
+                                                                {
+                                                                    if let Some(paths) =
+                                                                        pick_paths_dialog("output")
+                                                                    {
+                                                                        if let Some(dir) =
+                                                                            paths.first()
+                                                                        {
+                                                                            self.queue[i]
+                                                                                .out_override =
+                                                                                Some(dir.clone());
+                                                                            self.log(&format!(
+                                                                                "队列 {} 输出目录改为：{}",
+                                                                                i + 1,
+                                                                                dir.display()
+                                                                            ));
+                                                                        }
+                                                                    }
+                                                                }
+                                                                if custom
+                                                                    && ui
+                                                                        .small_button("恢复默认")
+                                                                        .clicked()
+                                                                {
+                                                                    self.queue[i].out_override =
+                                                                        None;
+                                                                    self.log(&format!(
+                                                                        "队列 {} 恢复默认输出目录",
+                                                                        i + 1
+                                                                    ));
+                                                                }
+                                                            }
+                                                        });
+                                                    }
+                                                    if self.queue.len() > 6 {
+                                                        ui.label(
+                                                            egui::RichText::new(format!(
+                                                                "… 另有 {} 项",
+                                                                self.queue.len() - 6
+                                                            ))
+                                                            .size(10.0)
+                                                            .color(steel),
+                                                        );
+                                                    }
+                                                });
+                                        }
                                         ui.add_space(10.0);
                                         egui::Frame::none()
                                             .fill(egui::Color32::from_rgb(250, 251, 253))
@@ -1562,68 +1880,101 @@ impl eframe::App for VideoStoryboardApp {
                                         .num_columns(2)
                                         .spacing([12.0, 6.0])
                                         .show(ui, |ui| {
-                                            ui.label(egui::RichText::new("输出目录").size(11.0));
+                                            ui.label(
+                                                egui::RichText::new("输出位置").size(11.0),
+                                            );
                                             ui.vertical(|ui| {
-                                                ui.horizontal(|ui| {
-                                                    let mut dir_str_mut = self
-                                                        .config
-                                                        .output_folder
-                                                        .as_ref()
-                                                        .map(|p| p.to_string_lossy().into_owned())
-                                                        .unwrap_or_default();
-                                                    let response = ui.add_enabled(
+                                                if ui
+                                                    .add_enabled(
                                                         !is_running_now,
-                                                        egui::TextEdit::singleline(&mut dir_str_mut)
-                                                            .desired_width(220.0)
-                                                            .margin(egui::vec2(4.0, 2.0)),
-                                                    );
-                                                    if response.changed() {
-                                                        self.config.output_folder =
-                                                            if dir_str_mut.is_empty() {
-                                                                None
-                                                            } else {
-                                                                Some(PathBuf::from(dir_str_mut))
-                                                            };
-                                                        let _ = save_config(&self.config);
-                                                    }
-                                                    if ui
-                                                        .add_enabled(
+                                                        egui::Checkbox::new(
+                                                            &mut self.unified_output,
+                                                            "统一输出到同一个文件夹",
+                                                        ),
+                                                    )
+                                                    .changed()
+                                                {
+                                                    self.log(if self.unified_output {
+                                                        "已启用统一输出：所有队列项写到同一目录"
+                                                    } else {
+                                                        "已关闭统一输出：各文件夹各归各（可单独改输出）"
+                                                    });
+                                                }
+                                                if self.unified_output {
+                                                    ui.horizontal(|ui| {
+                                                        let mut dir_str_mut = self
+                                                            .config
+                                                            .output_folder
+                                                            .as_ref()
+                                                            .map(|p| {
+                                                                p.to_string_lossy().into_owned()
+                                                            })
+                                                            .unwrap_or_default();
+                                                        let response = ui.add_enabled(
                                                             !is_running_now,
-                                                            egui::Button::new("选择"),
-                                                        )
-                                                        .clicked()
-                                                    {
-                                                        if let Some(paths) =
-                                                            pick_paths_dialog("output")
+                                                            egui::TextEdit::singleline(
+                                                                &mut dir_str_mut,
+                                                            )
+                                                            .desired_width(200.0)
+                                                            .margin(egui::vec2(4.0, 2.0)),
+                                                        );
+                                                        if response.changed() {
+                                                            self.config.output_folder =
+                                                                if dir_str_mut.is_empty() {
+                                                                    None
+                                                                } else {
+                                                                    Some(PathBuf::from(
+                                                                        dir_str_mut,
+                                                                    ))
+                                                                };
+                                                            let _ = save_config(&self.config);
+                                                        }
+                                                        if ui
+                                                            .add_enabled(
+                                                                !is_running_now,
+                                                                egui::Button::new("选择"),
+                                                            )
+                                                            .clicked()
                                                         {
-                                                            if let Some(path) = paths.first() {
-                                                                self.config.output_folder =
-                                                                    Some(path.clone());
-                                                                let _ = save_config(&self.config);
+                                                            if let Some(paths) =
+                                                                pick_paths_dialog("output")
+                                                            {
+                                                                if let Some(path) = paths.first() {
+                                                                    self.config.output_folder =
+                                                                        Some(path.clone());
+                                                                    let _ =
+                                                                        save_config(&self.config);
+                                                                }
                                                             }
                                                         }
-                                                    }
-                                                });
-                                                let eff = if let Some(ref d) =
-                                                    self.config.output_folder
-                                                {
-                                                    d.clone()
-                                                } else if let Some(f) = self.files.front() {
-                                                    f.path
-                                                        .parent()
-                                                        .map(|p: &Path| p.to_path_buf())
-                                                        .unwrap_or_default()
+                                                    });
+                                                    ui.label(
+                                                        egui::RichText::new(
+                                                            "→ 所有队列项都写到上面这个目录",
+                                                        )
+                                                        .size(10.0)
+                                                        .color(steel),
+                                                    );
                                                 } else {
-                                                    PathBuf::from(".")
-                                                };
-                                                ui.label(
-                                                    egui::RichText::new(format!(
-                                                        "→ {}",
-                                                        eff.display()
-                                                    ))
-                                                    .size(10.0)
-                                                    .color(steel),
-                                                );
+                                                    let first = self.queue.first().map(|j| {
+                                                        j.root
+                                                            .file_name()
+                                                            .unwrap_or_default()
+                                                            .to_string_lossy()
+                                                            .into_owned()
+                                                    });
+                                                    ui.label(
+                                                        egui::RichText::new(match first {
+                                                            Some(name) => format!(
+                                                                "→ 各归各：{} → {}视频摘要；队列里可单独点「改输出」",
+                                                                name, name
+                                                            ),
+                                                            None => "→ 各归各：每个文件夹同级生成「原文件夹名视频摘要」，不混进原片".to_string(),
+                                                        })
+                                                        .size(10.0)
+                                                        .color(steel),
+                                                    );
+                                                }
                                             });
                                             ui.end_row();
 

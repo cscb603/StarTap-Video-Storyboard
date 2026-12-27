@@ -11,19 +11,20 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::time::{SystemTime, UNIX_EPOCH};
 use video_storyboard_rs::select::{self, SourceMap};
-use video_storyboard_rs::{AppConfig, CaptureMode, FFmpegTool, VideoProcessor, VIDEO_EXTENSIONS};
+use video_storyboard_rs::{
+    AppConfig, CaptureMode, DedupIndex, FFmpegTool, VideoProcessor, VIDEO_EXTENSIONS,
+};
 
 const SCHEMA_VERSION: &str = "1.0";
 const MAX_DEPTH: usize = 6;
 const MAX_FILES: usize = 2000;
-const HEAD_BYTES: usize = 1024 * 1024;
 
 const HELP: &str = "星TAP 视频连环画摘要 · Agent-First CLI (schema 1.0)
 
 用法:
   video-storyboard-cli describe [--json]
   video-storyboard-cli asr-diag          检查本机 ASR 运行环境
-  video-storyboard-cli run <folder> [选项]
+  video-storyboard-cli run <folder> [<folder2> ...] [选项]   # 多文件夹按顺序排队
   video-storyboard-cli collect <缩略图目录> [--dest <精选目录>] [--dry-run]
   video-storyboard-cli mcp
 
@@ -33,7 +34,7 @@ collect 选项（精选归集）:
   --dry-run             只预览将移动的数量，不移动文件
 
 run 选项:
-  --out <dir>            输出目录（默认 <folder>/_连环画摘要）
+  --out <dir>            输出目录（默认每个文件夹同级生成「<原文件夹名>视频摘要」；填了则统一输出）
   --config-json '<json>' 完整 AppConfig JSON 负载（零翻译损失，最高优先级）
   --workers <1..4>       并行文件数（默认 2）
   --mode <uniform|interval>      采样模式（uniform=全片均匀[默认]；interval=固定间隔；scene/hybrid 兼容别名）
@@ -149,20 +150,10 @@ fn utc_now_iso() -> String {
     )
 }
 
-/// 轻量内容指纹：FNV-1a 64(file_header_1MB) + file_size（跨平台稳定、零依赖）
+/// 轻量内容指纹：复用 lib 公共实现（文件头 1MB FNV-1a + size，零依赖）
 fn fingerprint(path: &Path) -> Result<String> {
-    use std::io::Read;
-    let mut file = fs::File::open(path).with_context(|| format!("打开失败: {}", path.display()))?;
-    let size = file.metadata()?.len();
-    let mut buf = vec![0u8; size.min(HEAD_BYTES as u64) as usize];
-    file.read_exact(&mut buf)?;
-    let mut h: u64 = 0xcbf29ce484222325;
-    for b in &buf {
-        h ^= *b as u64;
-        h = h.wrapping_mul(0x100000001b3);
-    }
-    h ^= size;
-    Ok(format!("{:016x}-{}", h, size))
+    video_storyboard_rs::video_fingerprint(path)
+        .ok_or_else(|| anyhow::anyhow!("无法读取指纹: {}", path.display()))
 }
 
 fn validate_path_arg(s: &str) -> Result<PathBuf> {
@@ -241,8 +232,11 @@ fn companion_paths(output_dir: &Path, video: &Path) -> (PathBuf, PathBuf, PathBu
     )
 }
 
-fn parse_opts(args: &[String]) -> Result<(PathBuf, AppConfig, PathBuf, bool, bool, bool)> {
-    let mut folder: Option<PathBuf> = None;
+/// 解析后的 CLI 选项：多文件夹、配置、统一输出目录、dry_run、force、recursive
+type CliOpts = (Vec<PathBuf>, AppConfig, Option<PathBuf>, bool, bool, bool);
+
+fn parse_opts(args: &[String]) -> Result<CliOpts> {
+    let mut folders: Vec<PathBuf> = Vec::new();
     let mut out: Option<PathBuf> = None;
     let mut cfg = AppConfig::default();
     let mut dry_run = false;
@@ -314,19 +308,20 @@ fn parse_opts(args: &[String]) -> Result<(PathBuf, AppConfig, PathBuf, bool, boo
             "--force" => force = true,
             "--json" | "--yes" | "--no-interactive" => {}
             "-h" | "--help" => return Err(anyhow!("__HELP__")),
-            _ if !a.starts_with('-') && folder.is_none() => {
-                folder = Some(validate_path_arg(a)?);
+            _ if !a.starts_with('-') => {
+                folders.push(validate_path_arg(a)?);
             }
             _ => return Err(anyhow!("未知参数: {}", a)),
         }
         i += 1;
     }
-    let folder = folder.ok_or_else(|| anyhow!("缺少 <folder> 参数"))?;
+    if folders.is_empty() {
+        return Err(anyhow!("缺少 <folder> 参数（可传多个文件夹排队处理）"));
+    }
     if !(1..=4).contains(&cfg.parallel_workers) {
         return Err(anyhow!("并行数须在 1..=4（0=自动仅限 GUI）"));
     }
-    let out = out.unwrap_or_else(|| folder.join("_连环画摘要"));
-    Ok((folder, cfg, out, dry_run, force, recursive))
+    Ok((folders, cfg, out, dry_run, force, recursive))
 }
 
 fn describe_data() -> Value {
@@ -337,6 +332,7 @@ fn describe_data() -> Value {
         "commands": ["describe", "asr-diag", "run", "collect", "mcp"],
         "capabilities": {
             "folder_batch": true,
+            "folder_queue": "V1.2.2：GUI 支持任意多个文件夹排队（含子目录递归 + 路径/内容双重去重），每个文件夹默认输出到同级「<原文件夹名>视频摘要」，无需手工重复填写导入/导出位置；CLI run 也支持多个位置参数顺序排队",
             "sampling_modes": ["uniform（全片均匀，默认）", "interval（固定间隔，--interval 秒数）"],
             "caption_gist": "可选（默认关）：Silero VAD 硬门控（百毫秒级，17.9s 音频 ~157ms，无人声直接跳过识别、有语音只送语音段）+ 常驻 ASR worker 双后端择优——默认 SenseVoiceSmall int8（node + sherpa-onnx 原生 + 本地已下载模型，冷启 ~2.6s、带标点、抗噪声幻觉、零 Python/PyTorch），可选切 paraformer-int8 或回退 FunASR SenseVoiceSmall + FSMN VAD；幻觉文本双重过滤；一次加载模型、按 ≤4 条分片交错、段级毫秒时间码，临时 wav 用完即删；worker 不可用时跳过字幕直接出纯拼图，不依赖任何第三方软件运行",
             "single_pass_frames": "高速流水线：启动时零 -version 探测；MP4/MOV 按需直读 moov 头（零 ffprobe 启动）；单遍 FFmpeg 解码按 thumb_width 缩放 + stdout JPEG pipe 直喂内存，抽帧时一次解码 RGB 供去重/方向/拼图全程复用；uniform 按全片均分、interval 按固定秒数，两者均单遍解码且帧数 ≤ max_frames；常规精确档默认多线程软解（M1 实测比 VideoToolbox 硬解快 2.7–9.2×，硬解回读吃掉收益）；可选 fast_preview 极速预览档（仅解关键帧，相对全解码档 11–60× 提速，4K HEVC 该档启用 VT；GOP 较长时尾部覆盖可能折损）；超长片只解码前 max_decode_seconds 秒",
@@ -386,44 +382,20 @@ fn describe_data() -> Value {
     })
 }
 
-async fn run_cmd(args: &[String]) -> (Envelope, ExitCode) {
-    let (folder, cfg, out_dir, dry_run, force, recursive) = match parse_opts(args) {
-        Ok(v) => v,
-        Err(e) => {
-            if e.to_string() == "__HELP__" {
-                print!("{}", HELP);
-                return (Envelope::ok("describe", describe_data()), ExitCode::SUCCESS);
-            }
-            return (
-                Envelope::error("run", vec![e.to_string()]),
-                ExitCode::from(2),
-            );
-        }
-    };
-    if !folder.is_dir() {
-        return (
-            Envelope::error("run", vec![format!("输入目录不存在: {}", folder.display())]),
-            ExitCode::from(2),
-        );
-    }
-
-    let videos = match scan_videos(&folder, recursive) {
-        Ok(v) => v,
-        Err(e) => {
-            return (
-                Envelope::error("run", vec![e.to_string()]),
-                ExitCode::FAILURE,
-            )
-        }
-    };
+async fn run_one_folder(
+    folder: &Path,
+    cfg: &AppConfig,
+    out_override: Option<&Path>,
+    dry_run: bool,
+    force: bool,
+    videos: Vec<PathBuf>,
+) -> Result<(Manifest, Option<PathBuf>, Vec<String>), Vec<String>> {
+    let out_dir = out_override
+        .map(|p| p.to_path_buf())
+        .unwrap_or_else(|| video_storyboard_rs::default_output_dir_for(folder));
 
     if !dry_run {
-        if let Err(e) = fs::create_dir_all(&out_dir) {
-            return (
-                Envelope::error("run", vec![e.to_string()]),
-                ExitCode::FAILURE,
-            );
-        }
+        fs::create_dir_all(&out_dir).map_err(|e| vec![e.to_string()])?;
     }
 
     eprintln!(
@@ -482,12 +454,7 @@ async fn run_cmd(args: &[String]) -> (Envelope, ExitCode) {
     if !dry_run && !pending.is_empty() {
         let ffmpeg = match FFmpegTool::new() {
             Ok(f) => f,
-            Err(e) => {
-                return (
-                    Envelope::error("run", vec![e.to_string()]),
-                    ExitCode::FAILURE,
-                )
-            }
+            Err(e) => return Err(vec![e.to_string()]),
         };
         let processor = std::sync::Arc::new(VideoProcessor::new(cfg.clone(), ffmpeg));
         let out = out_dir.clone();
@@ -548,18 +515,10 @@ async fn run_cmd(args: &[String]) -> (Envelope, ExitCode) {
     if !dry_run {
         let bytes = match serde_json::to_vec_pretty(&manifest) {
             Ok(b) => b,
-            Err(e) => {
-                return (
-                    Envelope::error("run", vec![e.to_string()]),
-                    ExitCode::FAILURE,
-                );
-            }
+            Err(e) => return Err(vec![e.to_string()]),
         };
         if let Err(e) = fs::write(&manifest_path, bytes) {
-            return (
-                Envelope::error("run", vec![e.to_string()]),
-                ExitCode::FAILURE,
-            );
+            return Err(vec![e.to_string()]);
         }
         // V1.2.1：写缩略图→原视频映射，供「精选归集」一键移动使用
         let mut map = SourceMap::default();
@@ -579,16 +538,149 @@ async fn run_cmd(args: &[String]) -> (Envelope, ExitCode) {
         }
     }
 
+    let map_path = if dry_run {
+        None
+    } else {
+        Some(out_dir.join(select::MAP_FILE_NAME))
+    };
+    Ok((manifest, map_path, errors))
+}
+
+/// V1.2.2：支持多个文件夹排队；单文件夹时返回结构与旧版一致
+async fn run_cmd(args: &[String]) -> (Envelope, ExitCode) {
+    let (folders, cfg, out_override, dry_run, force, recursive) = match parse_opts(args) {
+        Ok(v) => v,
+        Err(e) => {
+            if e.to_string() == "__HELP__" {
+                print!("{}", HELP);
+                return (Envelope::ok("describe", describe_data()), ExitCode::SUCCESS);
+            }
+            return (
+                Envelope::error("run", vec![e.to_string()]),
+                ExitCode::from(2),
+            );
+        }
+    };
+
+    let mut all_items = Vec::new();
+    let mut all_errors = Vec::new();
+    let mut folder_results = Vec::new();
+    let mut last_map: Option<PathBuf> = None;
+    let mut dedup = DedupIndex::default();
+    for (i, folder) in folders.iter().enumerate() {
+        let out = out_override
+            .clone()
+            .unwrap_or_else(|| video_storyboard_rs::default_output_dir_for(folder));
+        if !folder.is_dir() {
+            all_errors.push(format!("输入目录不存在: {}", folder.display()));
+            folder_results.push(json!({
+                "folder": folder.to_string_lossy(),
+                "output_folder": out.to_string_lossy(),
+                "status": "error"
+            }));
+            continue;
+        }
+        let scanned = match scan_videos(folder, recursive) {
+            Ok(v) => v,
+            Err(e) => {
+                all_errors.push(e.to_string());
+                folder_results.push(json!({
+                    "folder": folder.to_string_lossy(),
+                    "output_folder": out.to_string_lossy(),
+                    "status": "error"
+                }));
+                continue;
+            }
+        };
+        let before = scanned.len();
+        let videos: Vec<PathBuf> = scanned.into_iter().filter(|p| dedup.insert(p)).collect();
+        let dup = before - videos.len();
+        eprintln!(
+            "[run] 队列 {}/{}: {} → {}（{} 条，去重跳过 {} 条）",
+            i + 1,
+            folders.len(),
+            folder.display(),
+            out.display(),
+            videos.len(),
+            dup
+        );
+        match run_one_folder(
+            folder,
+            &cfg,
+            out_override.as_deref(),
+            dry_run,
+            force,
+            videos,
+        )
+        .await
+        {
+            Ok((manifest, map, errs)) => {
+                folder_results.push(json!({
+                    "folder": folder.to_string_lossy(),
+                    "output_folder": out.to_string_lossy(),
+                    "total": manifest.summary["total"],
+                    "ok": manifest.summary["ok"],
+                    "failed": manifest.summary["failed"],
+                    "skipped_existing": manifest.summary["skipped_existing"],
+                    "duplicate_skipped": dup
+                }));
+                all_items.extend(manifest.items);
+                all_errors.extend(errs);
+                if map.is_some() {
+                    last_map = map;
+                }
+            }
+            Err(errs) => {
+                folder_results.push(json!({
+                    "folder": folder.to_string_lossy(),
+                    "output_folder": out.to_string_lossy(),
+                    "status": "error"
+                }));
+                all_errors.extend(errs);
+            }
+        }
+    }
+
+    let total = all_items.len();
+    let ok = all_items.iter().filter(|i| i.status == "ok").count();
+    let skipped = all_items
+        .iter()
+        .filter(|i| i.status == "skipped_existing")
+        .count();
+    let planned = all_items.iter().filter(|i| i.status == "planned").count();
+    let failed = all_items.iter().filter(|i| i.status == "failed").count();
+    let manifest = Manifest {
+        schema_version: SCHEMA_VERSION,
+        generated_at: utc_now_iso(),
+        source_folder: folders[0].to_string_lossy().to_string(),
+        output_folder: if folders.len() == 1 {
+            out_override
+                .clone()
+                .unwrap_or_else(|| video_storyboard_rs::default_output_dir_for(&folders[0]))
+                .to_string_lossy()
+                .to_string()
+        } else {
+            format!("队列：{} 个文件夹各自输出", folders.len())
+        },
+        config: cfg.clone(),
+        summary: json!({"total": total, "ok": ok, "skipped_existing": skipped, "planned": planned, "failed": failed}),
+        items: all_items,
+    };
     let data = json!({
         "manifest": manifest,
-        "manifest_path": if dry_run { Value::Null } else { Value::String(manifest_path.to_string_lossy().to_string()) },
-        "source_map": if dry_run { Value::Null } else { Value::String(out_dir.join(select::MAP_FILE_NAME).to_string_lossy().to_string()) },
+        "folders": folder_results,
+        "source_map": if dry_run || folders.len() > 1 { Value::Null } else {
+            last_map.map(|p| Value::String(p.to_string_lossy().to_string())).unwrap_or(Value::Null)
+        },
         "dry_run": dry_run
     });
-    if errors.is_empty() {
+    if all_errors.is_empty() {
         (Envelope::ok("run", data), ExitCode::SUCCESS)
     } else {
-        (Envelope::partial("run", data, errors), ExitCode::FAILURE)
+        (
+            Envelope::partial("run", data, all_errors),
+            ExitCode::FAILURE,
+        )
     }
 }
 
@@ -712,7 +804,7 @@ async fn mcp_loop() -> Result<()> {
                     "description": "批量生成视频连环画与 manifest.json；幂等跳过已存在结果",
                     "inputSchema": {"type":"object","required":["folder"],"properties":{
                         "folder": {"type":"string","description":"视频所在文件夹绝对路径"},
-                        "out": {"type":"string","description":"输出目录（默认 <folder>/_连环画摘要）"},
+                        "out": {"type":"string","description":"输出目录（默认与输入文件夹同级生成「<原文件夹名>视频摘要」；填了则统一输出）"},
                         "captions": {"type":"boolean","default":false},
                         "gist": {"type":"boolean","default":false},
                         "srt": {"type":"boolean","default":false},

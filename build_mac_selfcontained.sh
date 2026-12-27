@@ -19,7 +19,7 @@ APP_NAME="星TAP视频连环画"
 APP_DIR="${APP_NAME}.app"
 MACOS="${APP_DIR}/Contents/MacOS"
 SUB="darwin-arm64"
-OUTPUT_ZIP="${STORYBOARD_OUTPUT_ZIP:-${APP_NAME}_V1.2.1_Mac自包含版.zip}"
+OUTPUT_ZIP="${STORYBOARD_OUTPUT_ZIP:-${APP_NAME}_V1.2.2_Mac自包含版.zip}"
 
 echo "=== 1. 基础 App ==="
 if [ ! -f "${MACOS}/video-storyboard-cli" ] || [ ! -x "${MACOS}/video-storyboard" ]; then
