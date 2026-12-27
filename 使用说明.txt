@@ -1,0 +1,143 @@
+======================================
+星TAP 视频连环画摘要 V1.2.1（Mac 版）
+======================================
+
+版权说明: 星TAP实验室 2026
+联系邮箱: cscb603@QQ.com
+
+【快速上手】
+1. 已内置 FFmpeg 与思源黑体，双击「星TAP视频连环画.app」即用，无需另装第三方软件
+2. 拖拽视频到窗口，或点「添加文件」/「添加文件夹」；列表可折叠、可清空
+3. 设置区按需调整（字幕大意默认关闭，批量筛素材最快；需要大意时再勾选）
+4. 点「开始生成连环画」：上方设置与文件列表自动折叠，集中显示进度、耗时与日志；
+   想看上方内容可随时手动展开；运行中可点「停止」，当前批完成后安全退出
+5. 完成后每行可点「打开」定位成品（打开过的文件夹不会重复弹窗），右侧显示单条耗时
+6. 精选归集：输出目录删掉不要的缩略图只留想要的，点进度区「精选归集」一键把对应原视频
+   移动到精选文件夹（移动不复制、不占额外空间，绝不覆盖同名）
+
+【批量提速设计（V1.2.1 Mac 版核心升级）】
+- 默认纯拼图快通道：字幕大意默认关，批量筛素材直接出拼图；按需勾选才跑识别
+- 启动零探测：不再跑 ffmpeg/ffprobe -version；MP4/MOV 按需直读 moov 头，零 ffprobe 启动
+- 单进程内存直通：FFmpeg 一次解码完成选帧 + 缩放到缩略图宽度 + stdout JPEG pipe 直喂内存，
+  抽帧时一次解码 RGB 供去重/方向/拼图全程复用，零中间帧文件、零重复解码
+- 单遍采样两种模式：
+  · 全片均匀（默认）：按全片时长均分，长片也能覆盖到结尾
+  · 固定间隔：按「采样间隔」秒数抽帧，受最大 25 帧上限保护
+- 线程按 CPU 核心数 / 并行路数自适应；抽帧超时半分辨率降级重试 1 次
+- 自动分批：每批 2×并行数，批内并发 ≤ 并行数，几百上千条也不会扎堆卡死
+- 全批缓存：元信息复用，不重复探测；音频只抽一次交给常驻 worker
+- **Mac 专属优化（Apple Silicon M1 8GB 实测校正，V1.2.1）**：
+  · 常规精确档默认多线程软解：全片单遍解码 + scale + MJPEG 链路上 VideoToolbox 硬解
+    因显存回读与格式转换，实测比软解慢 2.7–9.2×（4K HEVC 19.6s→9.7s；450s 长片 27.5s→3.0s）
+  · 可选「极速预览」仅解关键帧：相对全解码档 11–60× 提速，4K HEVC 该档保留 VideoToolbox（快 ~3×）；
+    GOP 较长时尾部覆盖可能折损，只用于快速筛素材，正式出图请关闭
+  · 并行路数按物理内存 + 批量规模自适应：8GB→2 路、12GB→3 路、16GB+→4 路
+  · Metal(MPS) 神经网络加速：FunASR SenseVoiceSmall 30s 音频推理 1.47s → 0.56s（约 2.6×）
+- 耗时分布：解码 ~97%，Rust 拼图 + JPEG 编码 ~3%，已是单遍内存直通
+- 容错补丁：Android 手机视频若写 reserved 色彩标记导致 FFmpeg 报 Invalid color space，
+  自动规范 H.264 VUI 重试；外置盘写图产生的 `._*` 伴生文件批次结束自动精确清除
+
+【字幕大意（常驻 ASR worker，不依赖第三方软件）】
+- 勾选「显示选项 → 字幕大意」后启用；按每格时间码把中文大意印在图片下方的浅底圆角卡片上，
+  深色大字不遮挡画面，超长自动折行，无人声画面留白不误配
+- Silero VAD 硬门控（治流水声/风声幻觉）：17.9s 音频约 157ms（114× 实时），
+  一段人声都没检出的纯环境音直接跳过 ASR，不会凭空编字幕；有人声时只裁剪语音段送识别
+- 幻觉文本双重过滤：JS worker 与 Rust 侧均拦截高重复字/词序列
+- 引擎（双后端常驻，自动择优）：
+  ① 首选 asr_worker.js + SenseVoiceSmall int8（本机有模型时自动用，带标点、抗噪声幻觉），
+     无该模型时自动切 paraformer-zh int8（217MB、加载约 1.3s，零 Python/PyTorch 依赖）
+  ② 回退 asr_worker.py + FunASR SenseVoiceSmall + FSMN VAD（Mac 上启用 Metal/MPS 加速）
+  都是一次加载常驻内存，按 ≤4 条分片交错，先出图不等整批，输出段级毫秒时间码
+  可用环境变量 STORYBOARD_ASR_BACKEND=auto|sensevoice-int8|paraformer|sensevoice 手动切换
+- Node / Python 自动发现：STORYBOARD_NODE / STORYBOARD_PYTHON → /opt/homebrew/bin →
+  WorkBuddy 内置版本 → conda/miniforge → PATH；GUI 由 Finder 启动时也能找到
+- 模型自动发现：STORYBOARD_ASR_MODEL / STORYBOARD_VAD_MODEL / STORYBOARD_SHERPA_LIB_DIR →
+  SmartSub 用户数据目录 ~/.cache/modelscope/iic/ → exe 同目录 models/
+- 首次启动模型约 10–80 秒冷导入，之后复用不重复加载；worker 不可用时跳过字幕照常出纯拼图，
+  不报错、不回退任何外部软件
+- 「可选输出」默认全关，勾选才额外生成：
+  · 大意文本 → {原文件名}_大意.txt（按时间码列出每格大意）
+  · 字幕 SRT → {原文件名}.zh.srt（可直接导入剪辑软件）
+- 「视频转文字」按钮同样走常驻 worker，可单独导出 SRT 或带标点文章
+- 字幕仅求快速了解大意，专名/数字请人工复核
+
+【方向校正】
+- 优先直读 MP4/MOV 容器头 rotation（手机竖拍通常写在这里，FFmpeg 默认自动转正；其他格式回退 ffprobe）
+- 仅当视频没有旋转元数据时才触发方向决策，且每批最多抽样 1 次：把一条中间帧的四向候选拼成四宫格，
+  调用 qwen3-vl-plus 挑出人物头朝上的一格，整批同设备素材统一套用该结论，绝不对每条逐一判定
+- 需环境变量 DASHSCOPE_API_KEY，约 ¥0.0005/批；无密钥或接口失败自动跳过，不影响出图；设置区可关闭
+- CLI 离线手动模式：--force-orient 90（或 0/180/270），不调任何 API
+
+【核心功能与配置】
+- 采样模式：全片均匀（默认） / 固定间隔
+- 采样间隔：仅「固定间隔」模式生效，1–30 秒
+- 布局模式：自动 / 紧凑 / 宽松；缩略图宽：400–1000
+- 并行文件：自动（≤4）或手动 1–4 路
+- 显示选项：智能去重、序号、时间戳、字幕大意
+- 可选输出：大意文本、字幕 SRT
+
+【输出说明】
+- 输出文件命名：{原文件名}_连环画摘要.jpg
+- 默认输出到源文件所在文件夹，也可在设置区指定输出目录
+- 每次运行输出目录写 manifest.json 与 _源视频映射.json（后者供「精选归集」使用）
+
+【使用技巧】
+- 批量筛选大量旅拍/素材：全片均匀 + 关掉「字幕大意」，秒出图
+- 需要按固定时间轴对照：选「固定间隔」并设定采样间隔
+- 如拼图过密，选择「宽松」密度；如需更多细节，增加「缩略图宽度」
+
+【注意事项】
+- 视频建议 10GB 以内；确保硬盘有足够空间
+- 处理大视频可能需要较长时间
+- Mac 专用：App 已内置 ffmpeg/ffprobe/思源黑体/asr_worker.py，别单独删掉这些文件
+
+======================================
+Mac 端从源码编译运行
+======================================
+1. 环境：macOS 12+ + Rust (rustc ≥ 1.75，推荐 1.93) + FFmpeg（brew install ffmpeg）
+2. 编译：cargo build --release
+   产物：target/release/video-storyboard-gui、video-storyboard-cli
+3. 完整自包含 App 打包：./build_mac_universal.sh
+   自动收集 homebrew ffmpeg 依赖（92 个 dylib）并生成「星TAP视频连环画.app」
+4. 思源黑体 TTF 直接内嵌进二进制，彻底解决时间戳黑块无字、标题与字幕大意空白
+
+======================================
+给 AI / 自动化调用
+======================================
+本程序附带命令行与 MCP 入口，AI 可直接批量调用，无需打开界面。
+完整契约见随包 AGENTS.md。
+
+1. 命令行（Mac: video-storyboard-cli，Win: video-storyboard-cli.exe）
+   video-storyboard-cli describe                       # 查能力与默认配置
+   video-storyboard-cli asr-diag                       # 检查本机 ASR 运行环境
+   video-storyboard-cli run <文件夹> --dry-run          # 先看清单，不写文件
+   video-storyboard-cli run <文件夹> --gist --srt       # 批量生成 + 可选文本输出
+   video-storyboard-cli run <文件夹> --fast-preview     # 极速预览档（仅解关键帧）
+   video-storyboard-cli run <文件夹> --captions on      # 开启常驻 worker 字幕识别
+   video-storyboard-cli collect <缩略图目录> --dry-run  # 预览精选归集移动清单
+   video-storyboard-cli collect <缩略图目录>            # 把保留缩略图对应原视频移动到精选
+   · 默认幂等：已存在的连环画自动跳过，需重算加 --force
+   · 每次运行输出目录写 manifest.json，AI 读这一份即掌握整批结果
+   · --json 信封：{schema_version, command, status, data, errors, warnings}
+   · 退出码：0 成功 / 2 用法错 / 1 应用错
+
+2. MCP（stdio JSON-RPC 2.0，供 WorkBuddy 等 AI 平台直连）
+   video-storyboard-cli mcp
+   提供 describe / dry_run / run / collect 四个工具，返回统一 JSON 信封。
+
+======================================
+跨机分享与字幕排障（V1.2.1 自适应 + 自包含）
+======================================
+字幕运行时按以下顺序自动发现：
+  1) App 内自包含（node + sherpa-onnx + paraformer-zh int8 + Silero VAD）
+     —— 用 ./build_mac_selfcontained.sh 打出的「Mac自包含版」拷到另一台 Mac 直接出字幕，
+        不依赖 SmartSub / Node / Python / ffmpeg 安装。
+  2) 环境变量 → 递归扫描 /Applications、~/Applications/Desktop/Downloads/Documents、/Volumes
+     下任意层 SmartSub.app（对方把 SmartSub 放桌面「星TAP文件夹」的子文件夹也能认）
+     → 系统 node / WorkBuddy 内置 node → 带 FunASR 的 Python。
+  3) 仍找不到时，日志打印逐项诊断（node/js/sherpa/model/vad 各自 OK 或缺失）。
+手动兜底：连点界面右上角「星TAP实验室」3 次打开隐藏的「ASR 运行时 · 高级设置」，
+用「浏览」指定路径并「保存并应用」，配置存到
+~/Library/Application Support/com.xtap.video-storyboard/asr_config.json，
+GUI / CLI / MCP 共用，重启保留；点「清空恢复自动」即回到全自动。
+更多小白向说明见「给另一台Mac的使用说明.txt」与「首次打开必看-视频连环画摘要.txt」。

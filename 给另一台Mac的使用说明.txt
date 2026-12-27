@@ -1,0 +1,82 @@
+========================================================
+星TAP 视频连环画摘要 V1.2.1 · 给另一台 Mac 的使用说明
+========================================================
+
+【系统要求】
+- Apple Silicon Mac（M1 / M2 / M3 / M4），macOS 11 及以上
+- 不需要安装 SmartSub、Node、Python、ffmpeg —— 自包含版已全部内嵌
+
+【先别慌】
+这是免费分享版，没做付费签名，第一次打开系统可能会拦一下，不是病毒，也不会自动删你的文件，按下面放行一次就能用。
+
+【第一次打开（重要，只需做一次）】
+macOS 会对从网上/别的电脑拷来的 App 加隔离标记，直接双击可能提示「已损坏」。
+- 方法 A：解压 zip 后，在 App 上【右键 → 打开】→ 弹窗点【打开】。
+- 方法 B：若弹窗只有「完成 / 删除」，去「系统设置 → 隐私与安全性 → 仍要打开」。
+- 方法 C（兜底，推荐）：在「终端」里粘贴下面一行后回车，再双击 App：
+    xattr -dr com.apple.quarantine ~/Downloads/星TAP视频连环画.app
+  （如果 App 解压在别处，把路径拖进终端即可：xattr -dr com.apple.quarantine 空格 + 拖入 App）
+随包附带的「首次打开-点我.command」也可一键清标记并启动；若它自身被系统拦截，用方法 C。
+
+【V1.2.1 升级亮点】
+- 速度：常规档默认软解（Apple Silicon 上实测比旧版硬解快 2–7 倍）；另加「极速预览」档（只解关键帧，比旧版快 15–55 倍，适合快速筛素材，正式出图请关掉）。
+- 防幻觉：内置 Silero VAD 硬门控，流水声/风声/纯环境音一律不送识别，不再凭空造字幕；只把语音段交给中文 paraformer int8。
+- 兼容：修复 Android 等机型异常色彩标记（reserved/smpte170m）导致的解码失败；外置盘 ._* 伴生文件自动清干净。
+- 归集：输出目录写 _源视频映射.json，命令行 collect 可先 dry-run 再按连环画精选把源视频归集出来。
+
+【怎么用】
+- 双击 App，点「浏览」选视频文件夹，设置输出目录，点「开始处理」。
+- 字幕大意默认开启，自动识别中文口播，把大意大字卡片印在连环画下方，并可选导出 .srt 与 _大意.txt。
+- 纯拼图快通道：把「字幕大意」关掉即可，速度最快。
+
+【字幕出不来了怎么办（三重保险）】
+本程序按以下顺序自动找字幕运行时：
+  1) App 内自包含运行时（node + sherpa-onnx + 中文 paraformer 模型 + Silero VAD）；
+  2) 本机 SmartSub 3.13.0 —— 无论装在 /Applications、桌面「星TAP文件夹」的子文件夹、
+     下载目录、外接硬盘，都会递归扫描自动识别；
+  3) 本机 Python + FunASR SenseVoiceSmall（高质量回退）。
+
+如果以上都没命中，看日志里的「自包含检查 / 本机发现」逐项诊断，然后手动指定：
+  1) 连点界面右上角「星TAP实验室」3 次，打开隐藏的「ASR 运行时 · 高级设置」；
+  2) 用「浏览」指定对应路径（留空表示自动）：
+       - node 运行时：node 可执行文件（如果电脑已装 WorkBuddy，通常不用填）
+       - sherpa native：SmartSub 里的 .../sherpa/native/darwin-arm64 文件夹
+       - 中文模型目录：含 model.int8.onnx 与 tokens.txt 的文件夹
+       - VAD 模型文件：silero_vad.onnx
+       - Python（可选，仅 SenseVoice 回退用）
+  3) 点「保存并应用」——配置写到
+       ~/Library/Application Support/com.xtap.video-storyboard/asr_config.json
+     保存后对界面、命令行、MCP 同时生效，重启也不会丢。
+  4) 想恢复全自动：点「清空恢复自动」。
+
+【命令行 / AI Agent 调用（可选）】
+  "/Applications/星TAP视频连环画.app/Contents/MacOS/video-storyboard-cli" describe
+  "/Applications/星TAP视频连环画.app/Contents/MacOS/video-storyboard-cli" run "<视频文件夹>" --gist --srt
+  "/Applications/星TAP视频连环画.app/Contents/MacOS/video-storyboard-cli" run "<视频文件夹>" --captions off
+  "/Applications/星TAP视频连环画.app/Contents/MacOS/video-storyboard-cli" mcp
+
+【常见问题】
+Q: 字幕没出来但拼图正常？
+A: 打开「日志」面板看 ASR worker 那一行诊断，缺哪个组件就按上面的隐藏设置指定；
+   不影响出图，属于安全降级。
+
+Q: 想换更通顺的字幕（多语种/语序更好）？
+A: 隐藏设置里把「ASR 后端」选 sensevoice（需本机 Python 装 funasr 并已下载
+   SenseVoiceSmall + FSMN VAD 模型），或设环境变量 STORYBOARD_ASR_BACKEND=sensevoice。
+
+Q: 环境变量方式（给脚本/AI 用，优先级高于自动发现）
+A: STORYBOARD_NODE / STORYBOARD_SHERPA_LIB_DIR / STORYBOARD_ASR_MODEL /
+   STORYBOARD_VAD_MODEL / STORYBOARD_PYTHON / STORYBOARD_ASR_BACKEND /
+   STORYBOARD_ASR_SCRIPT
+
+Q: 哪些文件不能删？
+A: App 内部的 ffmpeg、思源黑体、asr_worker.js / asr_worker.py，以及（自包含版）
+   node、sherpa/、models/ 都是软件的一部分，别单独删掉，否则字幕识别会失效。
+
+Q: 为什么自包含版体积较大？
+A: 内嵌了 arm64 node（约 108MB）+ 中文 INT8 语音模型（217MB）+ 原生推理库（38MB），
+   换来的是「拷过去即用、不依赖任何第三方软件」。
+   若对方已装 SmartSub 3.13.0 并下载了模型，也可以用轻量自适应版（约 62MB）。
+
+--------------------------------------------------------
+星TAP实验室 · 2026-12-26

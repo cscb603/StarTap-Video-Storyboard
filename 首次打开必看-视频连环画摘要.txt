@@ -1,0 +1,22 @@
+首次打开必看 - 星TAP 视频连环画摘要 V1.2.1
+========================================
+
+1. 先别慌
+这是免费分享版，没做付费签名，第一次打开系统可能会拦一下，不是病毒，也不会自动删你的文件，按下面放行一次就能用。
+
+2. 怎么用
+- Mac：把「星TAP视频连环画.app」拖到「应用程序」文件夹，双击打开，把视频或文件夹拖进窗口即可。
+- Windows：把 exe 解压到任意文件夹，双击 video-storyboard-gui.exe 打开（旁边放 ffmpeg.exe 与 asr_worker.py）。
+- 不需要安装，不用联网；字幕大意走 App 内常驻 ASR worker（自包含版已内嵌 node + sherpa-onnx + 中文 paraformer 模型，轻量版自动发现本机 SmartSub），默认开启，可在设置里关掉走纯拼图快通道。
+
+3. 首次被拦怎么办
+- Mac：在 App 上【右键 → 打开】，点【打开】；若弹窗只有「完成 / 删除」，去「系统设置 → 隐私与安全性 → 仍要打开」；还不行就在终端执行：
+  xattr -dr com.apple.quarantine "/Applications/星TAP视频连环画.app"
+- Windows：弹 SmartScreen 时点「更多信息 → 仍要运行」；或右键 exe → 属性 → 勾选「解除锁定」→ 确定。
+
+4. 支持系统 + 别删依赖
+- 支持 macOS 12+（Apple 芯片）与 Windows 10/11 64 位。
+- 随包内置的 ffmpeg、思源黑体、asr_worker.js / asr_worker.py，以及（自包含版）node、sherpa/、models/ 都是软件的一部分，别单独删掉，否则字幕识别会失效。
+- 详细功能与编译步骤见同目录「使用说明.txt」。
+
+祝你用得开心

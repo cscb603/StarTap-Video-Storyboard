@@ -1,0 +1,348 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>星TAP 视频连环画摘要 · 一堆视频，一眼看完</title>
+<meta name="description" content="把一堆视频变成一张连环画，自动听人声写大意，挑中哪一格就把对应原片归集出来。全本地离线，Mac/Win，带命令行与 MCP。">
+<link rel="icon" href="assets/icon.png">
+<style>
+:root{
+  --bg:#FAFBFC; --surface:#FFFFFF; --ink:#1C2430; --sub:#475569; --muted:#7C8A9B;
+  --line:#E4E9EF; --line-strong:#CFD8E3; --accent:#5B86A8; --accent-deep:#3E6685;
+  --accent-soft:#EAF1F7; --soft:#F4F7FA; --warm:#F7F5F0;
+  --mono:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;
+  --sans:-apple-system,BlinkMacSystemFont,"PingFang SC","Hiragino Sans GB","Microsoft YaHei",sans-serif;
+}
+*{box-sizing:border-box}
+html{scroll-behavior:smooth}
+body{margin:0;background:var(--bg);color:var(--ink);font-family:var(--sans);font-weight:400;line-height:1.7;-webkit-font-smoothing:antialiased}
+a{color:inherit;text-decoration:none}
+.wrap{max-width:1120px;margin:0 auto;padding:0 32px}
+nav{position:sticky;top:0;z-index:10;background:rgba(250,251,252,.92);backdrop-filter:blur(12px);border-bottom:1px solid var(--line)}
+nav .wrap{height:64px;display:flex;align-items:center;gap:24px}
+.brand{display:flex;align-items:center;gap:10px;font-weight:600;font-size:14px;letter-spacing:.01em}
+.brand img{width:26px;height:26px;border-radius:6px}
+.brand span small{display:block;font-weight:400;font-size:11px;color:var(--muted);line-height:1.2}
+.navlinks{margin-left:auto;display:flex;gap:26px;font-size:13px;color:var(--sub)}
+.navlinks a:hover{color:var(--accent-deep)}
+.gh{border:1px solid var(--line-strong);border-radius:999px;padding:6px 14px;font-size:12px;color:var(--ink);transition:.18s}
+.gh:hover{background:var(--accent-soft);border-color:var(--accent);color:var(--accent-deep)}
+
+section{padding:88px 0;border-bottom:1px solid var(--line)}
+section:last-of-type{border-bottom:0}
+.eyebrow{font-size:12px;letter-spacing:.12em;color:var(--accent-deep);font-weight:600;margin:0 0 18px}
+h1,h2,h3{font-weight:600;letter-spacing:-.02em;line-height:1.25;margin:0}
+h1{font-size:clamp(34px,5vw,56px)}
+h2{font-size:clamp(25px,3.2vw,36px);margin-bottom:14px}
+h3{font-size:16px;margin-bottom:8px}
+.lead{font-size:16px;color:var(--sub);max-width:560px;margin:22px 0 0}
+.sec-lead{color:var(--sub);font-size:15px;max-width:680px;margin:0 0 40px}
+
+/* hero */
+.hero{padding:76px 0 84px;background:linear-gradient(180deg,#FFFFFF 0%,var(--bg) 100%)}
+.hero-grid{display:grid;grid-template-columns:1.05fr .95fr;gap:56px;align-items:center}
+.pill-row{display:flex;flex-wrap:wrap;gap:8px;margin-top:28px}
+.pill{font-size:12px;color:var(--accent-deep);background:var(--accent-soft);border:1px solid #D8E5F0;border-radius:999px;padding:4px 12px}
+.btn-row{display:flex;flex-wrap:wrap;gap:12px;margin-top:32px}
+.btn{display:inline-flex;align-items:center;gap:8px;font-size:14px;font-weight:600;padding:11px 22px;border-radius:8px;transition:.18s}
+.btn-primary{background:var(--ink);color:#fff}
+.btn-primary:hover{background:var(--accent-deep)}
+.btn-ghost{border:1px solid var(--line-strong);color:var(--ink);background:var(--surface)}
+.btn-ghost:hover{border-color:var(--accent);color:var(--accent-deep)}
+.shot{border:1px solid var(--line);border-radius:12px;background:var(--surface);padding:14px}
+.shot img{display:block;width:100%;height:auto;border-radius:6px;border:1px solid var(--line)}
+.shot figcaption{display:flex;justify-content:space-between;gap:12px;margin-top:12px;font-size:11.5px;color:var(--muted)}
+.shot figcaption b{color:var(--sub);font-weight:600}
+.metrics{display:grid;grid-template-columns:repeat(4,1fr);gap:1px;background:var(--line);border:1px solid var(--line);border-radius:10px;overflow:hidden;margin-top:64px}
+.metric{background:var(--surface);padding:22px 20px}
+.metric .num{font-size:26px;font-weight:600;color:var(--ink);font-variant-numeric:tabular-nums;letter-spacing:-.03em}
+.metric .num em{font-style:normal;font-size:14px;color:var(--accent-deep);margin-left:2px}
+.metric p{margin:6px 0 0;font-size:12.5px;color:var(--muted)}
+
+/* before / after */
+.compare{display:grid;grid-template-columns:1fr 1fr;gap:20px}
+.card{background:var(--surface);border:1px solid var(--line);border-radius:12px;padding:28px 30px}
+.card.old{background:var(--warm);border-color:#EAE4D9}
+.card.new{border-color:#D5E3EE;background:linear-gradient(180deg,#F7FBFE 0%,#FFFFFF 100%)}
+.tag{display:inline-block;font-size:11px;font-weight:600;letter-spacing:.06em;padding:3px 10px;border-radius:999px;margin-bottom:16px}
+.tag.old{background:#EFEAE0;color:#7A6A55}
+.tag.new{background:var(--accent-soft);color:var(--accent-deep)}
+.card ul{margin:14px 0 0;padding-left:18px;color:var(--sub);font-size:14px}
+.card li{margin:7px 0}
+.card.old li::marker{color:#B7A78E}
+.card.new li::marker{color:var(--accent)}
+
+/* steps */
+.steps{display:grid;grid-template-columns:repeat(3,1fr);gap:20px;margin-bottom:40px}
+.step{position:relative;background:var(--surface);border:1px solid var(--line);border-radius:12px;padding:26px 26px 24px}
+.step .idx{font-family:var(--mono);font-size:12px;color:var(--accent);border:1px solid #D8E5F0;background:var(--accent-soft);border-radius:6px;padding:2px 8px;display:inline-block;margin-bottom:16px}
+.step p{margin:0;font-size:13.5px;color:var(--sub)}
+.demo{display:grid;grid-template-columns:1fr 1fr;gap:28px;align-items:center;background:var(--surface);border:1px solid var(--line);border-radius:12px;padding:28px}
+.demo .pic{max-width:280px;margin:0 auto}
+.demo img{display:block;width:100%;border:1px solid var(--line);border-radius:6px}
+.demo h3{margin-top:0}
+.demo p{font-size:13.5px;color:var(--sub);margin:8px 0}
+.demo .caption{font-size:11.5px;color:var(--muted);margin-top:10px}
+
+/* chart */
+.bench{background:var(--surface);border:1px solid var(--line);border-radius:12px;padding:30px 32px}
+.legend{display:flex;gap:22px;flex-wrap:wrap;font-size:12px;color:var(--sub);margin-bottom:26px}
+.legend i{display:inline-block;width:10px;height:10px;border-radius:2px;margin-right:7px;vertical-align:-1px}
+.b-old{background:#D8D3C8}.b-new{background:var(--accent)}.b-fast{background:var(--accent-deep)}
+.brow{display:grid;grid-template-columns:180px 1fr;gap:20px;align-items:center;padding:14px 0;border-top:1px solid var(--line)}
+.brow:first-of-type{border-top:0}
+.bname{font-size:13px;font-weight:600}
+.bname small{display:block;font-weight:400;color:var(--muted);font-size:11.5px;margin-top:2px}
+.bars{display:flex;flex-direction:column;gap:6px}
+.barline{display:flex;align-items:center;gap:10px}
+.bar{height:9px;border-radius:5px;min-width:3px}
+.barline span{font-family:var(--mono);font-size:11.5px;color:var(--sub);font-variant-numeric:tabular-nums;min-width:48px}
+.plain{margin-top:28px;padding:20px 24px;background:var(--accent-soft);border:1px solid #D8E5F0;border-radius:10px;font-size:14px;color:var(--ink)}
+.plain b{font-weight:600;color:var(--accent-deep)}
+
+/* use */
+.usecols{display:grid;grid-template-columns:1fr 1fr;gap:20px}
+.code{background:#1E2732;color:#E6EDF5;border-radius:10px;padding:20px 22px;font-family:var(--mono);font-size:12.5px;line-height:1.8;overflow-x:auto;margin:14px 0 0}
+.code .c{color:#8CA1B5}
+.code .k{color:#A9CBE4}
+.copy{float:right;font-family:var(--sans);font-size:11px;background:#2C3A48;color:#CBD8E4;border:1px solid #3D4E5E;border-radius:6px;padding:3px 10px;cursor:pointer}
+.copy:hover{background:#3A4C5D}
+.note{font-size:12.5px;color:var(--muted);margin-top:12px}
+.warn{background:var(--warm);border:1px solid #EAE4D9;border-radius:8px;padding:12px 16px;font-size:12.5px;color:#6F5E49;margin-top:20px}
+
+/* details */
+table{width:100%;border-collapse:collapse;font-size:13.5px;background:var(--surface);border:1px solid var(--line);border-radius:10px;overflow:hidden}
+th,td{text-align:left;padding:13px 18px;border-bottom:1px solid var(--line);vertical-align:top}
+th{background:var(--soft);font-weight:600;color:var(--sub);font-size:12px;letter-spacing:.02em}
+tr:last-child td{border-bottom:0}
+td:first-child{width:200px;font-weight:600;color:var(--ink)}
+td{color:var(--sub)}
+footer{padding:44px 0 56px;color:var(--muted);font-size:12.5px}
+footer .wrap{display:flex;justify-content:space-between;gap:20px;flex-wrap:wrap}
+footer a{color:var(--accent-deep)}
+
+@media(max-width:880px){
+  .hero-grid,.compare,.demo,.usecols{grid-template-columns:1fr}
+  .steps{grid-template-columns:1fr}
+  .metrics{grid-template-columns:1fr 1fr}
+  .navlinks{display:none}
+  section{padding:60px 0}
+  .brow{grid-template-columns:1fr;gap:8px}
+  td:first-child{width:auto}
+}
+</style>
+</head>
+<body>
+
+<nav>
+  <div class="wrap">
+    <a class="brand" href="#top"><img src="assets/icon.png" alt=""><span>星TAP 视频连环画摘要<small>本地跑 · 不上传视频</small></span></a>
+    <div class="navlinks">
+      <a href="#why">以前和现在</a>
+      <a href="#how">三步搞定</a>
+      <a href="#speed">快在哪</a>
+      <a href="#use">怎么用</a>
+      <a href="#tech">给较真的人</a>
+    </div>
+    <a class="gh" href="https://github.com/cscb603/StarTap-Video-Storyboard" target="_blank" rel="noopener">GitHub ↗</a>
+  </div>
+</nav>
+
+<header class="hero" id="top">
+  <div class="wrap">
+    <div class="hero-grid">
+      <div>
+        <p class="eyebrow">星TAP实验室 · V1.2.1</p>
+        <h1>一堆视频，<br>一眼看完。</h1>
+        <p class="lead">把每条视频变成一张「连环画」，顺手把人说的话写成大意。看中哪一格，就把对应原片归集出来。全程在自己电脑上跑，不联网、不上传。</p>
+        <div class="pill-row">
+          <span class="pill">拖进文件夹就行</span>
+          <span class="pill">流水声不瞎编字幕</span>
+          <span class="pill">Mac / Win</span>
+          <span class="pill">带命令行与 MCP</span>
+        </div>
+        <div class="btn-row">
+          <a class="btn btn-primary" href="#how">看它怎么干活 ↓</a>
+          <a class="btn btn-ghost" href="#use">命令行 / 给 AI 用</a>
+        </div>
+      </div>
+      <figure class="shot">
+        <img src="assets/sample-storyboard.jpg" alt="真实生成的视频连环画：三格画面带时间码">
+        <figcaption><b>真实输出 · 山路视频，3 格看完整段</b><span>时间码标在每格左下角</span></figcaption>
+      </figure>
+    </div>
+    <div class="metrics">
+      <div class="metric"><div class="num">1<em>分15秒</em></div><p>实测 61 条视频全部出图</p></div>
+      <div class="metric"><div class="num">2–7<em>×</em></div><p>常规档比旧版更快</p></div>
+      <div class="metric"><div class="num">15–55<em>×</em></div><p>极速预览档，快速筛素材</p></div>
+      <div class="metric"><div class="num">0<em>条</em></div><p>流水声 / 风声幻觉字幕</p></div>
+    </div>
+  </div>
+</header>
+
+<section id="why">
+  <div class="wrap">
+    <p class="eyebrow">为什么做这个</p>
+    <h2>不用再一条条拖进度条了</h2>
+    <p class="sec-lead">拍了一天、拷回来几百个视频，想挑几个发朋友圈或者剪出来，最累的不是剪，是「先找到到底哪条、哪一秒值得剪」。</p>
+    <div class="compare">
+      <div class="card old">
+        <span class="tag old">以前</span>
+        <h3>点开 → 拖进度条 → 关掉 → 再点开</h3>
+        <ul>
+          <li>一个文件夹几十条，每条都得等它加载、拖一遍</li>
+          <li>看过了也记不住「刚才那个笑脸在第几条」</li>
+          <li>环境音被字幕软件听成一句话，还得回头删</li>
+          <li>挑好了还得手动翻回原视频，一个个找出来</li>
+        </ul>
+      </div>
+      <div class="card new">
+        <span class="tag new">现在</span>
+        <h3>一张图看完整段，挑中哪格直接拿原片</h3>
+        <ul>
+          <li>每条视频自动抽帧拼成一张连环画，时间码就在画面上</li>
+          <li>有人说话就印一行大意，还能导出 SRT 字幕</li>
+          <li>先判断「有没有人声」再识别，流水声直接跳过</li>
+          <li>选中连环画，<code>collect</code> 把对应原视频归集到一起</li>
+        </ul>
+      </div>
+    </div>
+  </div>
+</section>
+
+<section id="how">
+  <div class="wrap">
+    <p class="eyebrow">怎么用</p>
+    <h2>三步，没别的花样</h2>
+    <p class="sec-lead">图形界面点三下就能出图；想交给 AI 批量跑，命令行和 MCP 也是同一套。</p>
+    <div class="steps">
+      <div class="step"><span class="idx">01</span><h3>拖进文件夹</h3><p>打开 App，选视频所在的文件夹，再选输出位置。不用装 ffmpeg、不用装 Python，自包含版连语音模型都带好了。</p></div>
+      <div class="step"><span class="idx">02</span><h3>自动出连环画</h3><p>一条视频只出一张 JPG：均匀取关键画面、标上时间码；有人口播就把大意大字印在下方，纯环境音则安静跳过。</p></div>
+      <div class="step"><span class="idx">03</span><h3>挑片、归集、剪辑</h3><p>看连环画挑出要保留的，<code>collect --dry-run</code> 先预演、确认无误再把对应原视频归集出来，接着剪或者直接发。</p></div>
+    </div>
+    <div class="demo">
+      <div>
+        <h3>有口播：大意直接印在画面下面</h3>
+        <p>不用另开字幕软件，边看图边知道这一段在讲什么。每段都带毫秒级时间码，导出的 <code>.srt</code> 能直接进剪辑软件。</p>
+        <p class="caption">示例：竹林散步口播，三格 + 大意卡片，均为本地识别</p>
+      </div>
+      <div class="pic"><img src="assets/sample-captions.jpg" alt="带字幕大意的连环画示例"></div>
+    </div>
+  </div>
+</section>
+
+<section id="speed">
+  <div class="wrap">
+    <p class="eyebrow">快在哪，说人话</p>
+    <h2>不是换更贵的解码器，是「少解码」</h2>
+    <p class="sec-lead">下面四条是本机 M1 真机端到端实测（秒，越短越好）。常规档默认软解；想飞快筛一遍素材，就开「极速预览」只解关键帧。</p>
+    <div class="bench">
+      <div class="legend">
+        <span><i class="b-old"></i>旧版 V1.1.7</span>
+        <span><i class="b-new"></i>新版常规精确档</span>
+        <span><i class="b-fast"></i>新版极速预览档</span>
+      </div>
+      <div class="brow"><div class="bname">4K HEVC 27s<small>44 MB · 手机竖屏</small></div><div class="bars">
+        <div class="barline"><div class="bar b-old" style="width:100%"></div><span>20.0s</span></div>
+        <div class="barline"><div class="bar b-new" style="width:51%"></div><span>10.23s</span></div>
+        <div class="barline"><div class="bar b-fast" style="width:3.4%"></div><span>0.67s</span></div>
+      </div></div>
+      <div class="brow"><div class="bname">720p H.264 49s<small>9 MB · 口播</small></div><div class="bars">
+        <div class="barline"><div class="bar b-old" style="width:100%"></div><span>3.33s</span></div>
+        <div class="barline"><div class="bar b-new" style="width:44%"></div><span>1.45s</span></div>
+        <div class="barline"><div class="bar b-fast" style="width:16%"></div><span>0.52s</span></div>
+      </div></div>
+      <div class="brow"><div class="bname">720p H.264 450s<small>20 MB · 长片</small></div><div class="bars">
+        <div class="barline"><div class="bar b-old" style="width:100%"></div><span>27.54s</span></div>
+        <div class="barline"><div class="bar b-new" style="width:13%"></div><span>3.70s</span></div>
+        <div class="barline"><div class="bar b-fast" style="width:3.6%"></div><span>1.00s</span></div>
+      </div></div>
+      <div class="brow"><div class="bname">1080p H.264 10s<small>19 MB · 手机短片</small></div><div class="bars">
+        <div class="barline"><div class="bar b-old" style="width:100%"></div><span>2.79s</span></div>
+        <div class="barline"><div class="bar b-new" style="width:40%"></div><span>1.11s</span></div>
+        <div class="barline"><div class="bar b-fast" style="width:14%"></div><span>0.40s</span></div>
+      </div></div>
+    </div>
+    <div class="plain"><b>字幕为什么不乱编？</b>识别之前先过一道只有 2MB 的「有没有人说话」门控（Silero VAD）。流水声、风声、空镜根本不会送进语音模型；就算漏过去，还有重复字、单字词双重过滤兜底。所以不用换更大的模型，也不用忍受胡言乱语。</div>
+  </div>
+</section>
+
+<section id="use">
+  <div class="wrap">
+    <p class="eyebrow">给爱敲命令的人 / 给 AI</p>
+    <h2>命令行与 MCP 都是同一套</h2>
+    <p class="sec-lead">Agent 可以直接把文件夹丢给它：出图、读连环画、按结果拆片段或归集原片，全走统一 JSON 信封。</p>
+    <div class="usecols">
+      <div class="card">
+        <h3>命令行</h3>
+        <p style="font-size:13px;color:var(--muted);margin:0">装好后 CLI 就在 App 包里，也可以自己编译。</p>
+        <div class="code"><button class="copy" data-copy="run">复制</button><pre id="run"><span class="c"># 看能力与默认配置</span>
+video-storyboard-cli describe
+
+<span class="c"># 批量出连环画 + 字幕大意 + SRT</span>
+video-storyboard-cli run "&lt;视频文件夹&gt;" --gist --srt
+
+<span class="c"># 只想快快筛一遍</span>
+video-storyboard-cli run "&lt;视频文件夹&gt;" --fast-preview
+
+<span class="c"># 先预演，再把挑中的原片归集出来</span>
+video-storyboard-cli collect "&lt;输出目录&gt;" --dry-run</pre></div>
+      </div>
+      <div class="card">
+        <h3>MCP（给 AI Agent）</h3>
+        <p style="font-size:13px;color:var(--muted);margin:0">已注册到 WorkBuddy 的 MCP 服务，四个工具直接调用。</p>
+        <div class="code" style="background:#F7FAFC;color:var(--ink);border:1px solid var(--line)">
+        <table style="border:0;font-size:12.5px">
+          <tr><td style="padding:8px 10px;width:110px;border-bottom:1px solid var(--line)"><code>describe</code></td><td style="padding:8px 10px;border-bottom:1px solid var(--line)">查能力、版本、默认参数</td></tr>
+          <tr><td style="padding:8px 10px;border-bottom:1px solid var(--line)"><code>dry_run</code></td><td style="padding:8px 10px;border-bottom:1px solid var(--line)">先列清单，不写文件</td></tr>
+          <tr><td style="padding:8px 10px;border-bottom:1px solid var(--line)"><code>run</code></td><td style="padding:8px 10px;border-bottom:1px solid var(--line)">生成连环画、大意、SRT、映射表</td></tr>
+          <tr><td style="padding:8px 10px"><code>collect</code></td><td style="padding:8px 10px">按挑中的连环画归集原片</td></tr>
+        </table>
+        </div>
+        <p class="note">运行完输出目录会有 <code>manifest.json</code>（视频 ↔ 连环画 ↔ 大意 ↔ SRT）和 <code>_源视频映射.json</code>（给 <code>collect</code> 用）。</p>
+      </div>
+    </div>
+    <div class="warn"><b>关于安装包：</b>仓库放的是源码与打包脚本，不把 300MB 的自包含 App 塞进 Git。Mac 用户运行 <code>./build_mac_selfcontained.sh</code> 就能打出一个拷给同事、不用装任何依赖的完整包；日常使用请从 Releases 或星TAP渠道获取成品。</div>
+  </div>
+</section>
+
+<section id="tech">
+  <div class="wrap">
+    <p class="eyebrow">给较真的人</p>
+    <h2>工程上做了什么</h2>
+    <p class="sec-lead">V1.2.1 把解码调度、字幕门控、精选归集和一堆真实踩坑都收进了一条干净的流水线。</p>
+    <table>
+      <tr><th>环节</th><th>做法</th></tr>
+      <tr><td>元信息</td><td>MP4/MOV 直读 moov 头拿时长、音轨、旋转，零 ffprobe 启动；非 MP4 才回退。</td></tr>
+      <tr><td>抽帧</td><td>单遍 FFmpeg 解码 + fps 取帧 + fast_bilinear 缩放 + stdout JPEG pipe 直喂内存；抽帧时一次解码 RGB 供去重/方向/拼图复用，零中间帧写盘。</td></tr>
+      <tr><td>解码策略</td><td>Mac Apple Silicon 上常规默认软解（实测比 VideoToolbox 硬解快 2.7–9.2×）；极速预览 <code>-skip_frame nokey</code> 只解关键帧，4K HEVC 保留 VT 分支。</td></tr>
+      <tr><td>字幕</td><td>2MB Silero VAD 硬门控 + 200MB 级 paraformer-zh int8（可选 SenseVoiceSmall int8）；只送语音段，JS/Rust 双重幻觉过滤，常驻 worker 一次加载。</td></tr>
+      <tr><td>容错</td><td>三级容错：策略档 → 仅 H.264 加 <code>h264_metadata</code> 修正 Android 异常色彩标记 → 半分辨率降级。</td></tr>
+      <tr><td>外置盘</td><td>批次结束自动精确清理 <code>._*</code> AppleDouble 伴生文件（<code>._</code> 前缀 + ≤64KB 双闸门），不碰源目录。</td></tr>
+      <tr><td>接口</td><td>CLI + MCP + egui GUI 共用同一核心；<code>cargo fmt / check / clippy -D warnings / test</code> 全绿。</td></tr>
+    </table>
+  </div>
+</section>
+
+<footer>
+  <div class="wrap">
+    <span>星TAP实验室 · 合肥 · 免费本地工具，视频不离开你的电脑</span>
+    <span><a href="https://github.com/cscb603/StarTap-Video-Storyboard" target="_blank" rel="noopener">github.com/cscb603/StarTap-Video-Storyboard</a></span>
+  </div>
+</footer>
+
+<script>
+document.querySelectorAll('.copy').forEach(function(b){
+  b.addEventListener('click',function(){
+    var box=document.getElementById(b.dataset.copy);
+    var text=box.innerText.replace(/^复制\s*/,'').replace(/#[^\n]*\n/g,'');
+    navigator.clipboard.writeText(text.trim()).then(function(){
+      var old=b.textContent; b.textContent='已复制';
+      setTimeout(function(){b.textContent=old;},1200);
+    });
+  });
+});
+</script>
+</body>
+</html>

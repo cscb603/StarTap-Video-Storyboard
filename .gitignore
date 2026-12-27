@@ -1,0 +1,15 @@
+target/
+**/*.app/
+ffmpeg_bundle/
+res/
+output/
+_backup*/
+*.zip
+*.dmg
+*.exe
+*.icns
+*.ico
+*.manifest
+*.rc
+.DS_Store
+._*
